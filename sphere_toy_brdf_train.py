@@ -94,14 +94,17 @@ def create_plt_img_comparison_plot(
     current_guess_plt_image: torch.Tensor,
     target_plt_image: torch.Tensor,
     figsize=(9, 3),
+    **img_plot_kwargs,
 ):
-    figure = plt.figure(figsize=figsize, dpi=300)
+    figure = plt.figure(figsize=figsize, dpi=300, constrained_layout=True)
 
-    ax = plt.subplot(1, 3, 1)
+    axes = figure.subplots(1, 3)
+
+    ax = axes[0]
     plt.title("Rendered Image")
-    ax.imshow(current_guess_plt_image)
+    ax.imshow(current_guess_plt_image, **img_plot_kwargs)
 
-    ax = plt.subplot(1, 3, 2)
+    ax = axes[1]
     plt.title("L2 Difference")
     img = ax.imshow(
         torch.norm(
@@ -110,9 +113,9 @@ def create_plt_img_comparison_plot(
     )
     plt.colorbar(img, shrink=0.6)
 
-    ax = plt.subplot(1, 3, 3)
+    ax = axes[2]
     plt.title("Golden Image")
-    ax.imshow(target_plt_image)
+    ax.imshow(target_plt_image, **img_plot_kwargs)
 
     return figure
 
@@ -235,10 +238,11 @@ if __name__ == "__main__":
     T_vals_image = p_by_c_tensor_to_chw(
         sphere_t_vals, global_image_height, global_image_width
     ).squeeze(0)  # (H, W)
+    graphs_save_folder = Path(__file__).parent / "graphs"
+    plt.figure()
     plt.imshow(T_vals_image.cpu(), cmap="gray")
     plt.title("Sphere T Values")
     plt.colorbar()
-    graphs_save_folder = Path(__file__).parent / "graphs"
     sphere_t_values_graph_save_path = graphs_save_folder / "sphere_t_values.png"
     plt.savefig(sphere_t_values_graph_save_path)
 
@@ -298,7 +302,10 @@ if __name__ == "__main__":
     # Graph a subset of incoming light directions
     # light_dir_indices = [0, 14, 25, 30, 50, 99]
     light_dir_indices = [0, 1, 2, 3, 4]
-    fig = plt.figure(figsize=(len(light_dir_indices) * 5, 5))
+    fig = plt.figure(
+        figsize=(len(light_dir_indices) * 5, 5),
+        constrained_layout=True,
+    )
     axs: list[tuple[Axes]] = fig.subplots(
         2, len(light_dir_indices)
     )  # type annotation is a simplication
@@ -318,7 +325,7 @@ if __name__ == "__main__":
         non_zero_mask = incoming_light_slice_pic.mean(dim=-1) != 0  # avg val
         axs[1][i].imshow(non_zero_mask.cpu())
 
-    plt.suptitle(
+    fig.suptitle(
         f"Plots of Incoming light for light direction {light_direction}, light color {light_color}"
     )
 
@@ -329,8 +336,8 @@ if __name__ == "__main__":
         ),
         dim=-1,
     )  # (HW, 3), give inf hits dummy normals
-    golden_Kd = torch.full_like(golden_normals, 1.0)  # (HW, 3)
-    golden_Ks = torch.full_like(golden_normals, 0.0)  # (HW, 3)
+    golden_Kd = torch.full_like(golden_normals, 0.0)  # (HW, 3)
+    golden_Ks = torch.full_like(golden_normals, 1.0)  # (HW, 3)
     golden_shininess = torch.full_like(golden_normals, 1.0)[:, 0]  # (HW, 1)
 
     # Images we'll show to our model
@@ -461,8 +468,10 @@ if __name__ == "__main__":
     # )
 
     # Plot two rendered images and their L1 differences
+    plt.rcParams.update({"font.size": 8})
     create_plt_img_comparison_plot(outgoing_radiance_plt_image, target_plt_image)
-    plt.suptitle("Comparison of Golden vs Output Toy Image.")
+    figure = plt.gcf()
+    figure.suptitle("Comparison of Golden vs Output Toy Image.")
 
     # Plot Kd, Ks, shininess, and Normals rendered images and their L1 differences
     create_plt_img_comparison_plot(
@@ -474,7 +483,7 @@ if __name__ == "__main__":
         ),
         figsize=(6, 2),
     )
-    plt.suptitle("Comparison of Golden vs Output Toy Kd")
+    plt.gcf().suptitle("Comparison of Golden vs Output Kd")
 
     create_plt_img_comparison_plot(
         convert_pc_tensor_to_matplotlib_image_format(
@@ -485,7 +494,24 @@ if __name__ == "__main__":
         ),
         figsize=(6, 2),
     )
-    plt.suptitle("Comparison of Golden vs Output Toy Ks")
+    plt.gcf().suptitle("Comparison of Golden vs Output Ks")
+
+    # Shininess plot uses a shared scale for the prediction and target.
+    all_shininess_vals = torch.cat([golden_shininess, spec_c[0]], dim=0)
+    max_shininess = all_shininess_vals.max()
+    create_plt_img_comparison_plot(
+        convert_pc_tensor_to_matplotlib_image_format(
+            spec_c[0][:, None], global_image_height, global_image_width
+        ),
+        convert_pc_tensor_to_matplotlib_image_format(
+            golden_shininess[:, None], global_image_height, global_image_width
+        ),
+        figsize=(6, 2),
+        vmin=0,
+        vmax=max_shininess,
+        cmap="gray",
+    )
+    plt.gcf().suptitle("Comparison of Golden vs Output Shininess")
 
     # create_plt_img_comparison_plot(
     #     convert_pc_tensor_to_matplotlib_image_format(
