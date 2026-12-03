@@ -28,7 +28,6 @@ from neural_brdf import (
     FullModelOutput,
     Tiny_BRDF_Normal_Predictor,
     eval_blinn_phong_outgoing_radiance,
-    transform_normals_to_world_space,
 )
 from raytracing import (
     generate_spherical_rays,
@@ -42,7 +41,6 @@ from utils.tensor_utils import (
     convert_pc_tensor_to_matplotlib_image_format,
     nchw_tensor_to_npc,
     p_by_c_tensor_to_chw,
-    pretty_display_normal_tensor,
 )
 
 
@@ -75,7 +73,14 @@ def plot_rays_and_sphere(
         cmap="tab10",
         arrow_length_ratio=0.2,
     )
-    ax.scatter(rays_o[:, 0], rays_o[:, 1], rays_o[:, 2], marker="x", c="red", s=60)
+    ax.scatter(
+        rays_o[:, 0],
+        rays_o[:, 1],
+        rays_o[:, 2],  # type: ignore[arg-type]
+        marker="x",
+        c="red",
+        s=60,
+    )
     sphere_center_list = sphere_center.ravel().tolist()
 
     # Make sphere data (from https://matplotlib.org/stable/gallery/mplot3d/surface3d_2.html)
@@ -394,6 +399,14 @@ if __name__ == "__main__":
         brdf_normal_model.parameters(),
         lr=lr,
     )
+
+    # Initialize (potentially unbound) variables
+    Kd: torch.Tensor | None = None
+    Ks: torch.Tensor | None = None
+    spec_c: torch.Tensor | None = None
+    camera_normals_normed: torch.Tensor | None = None
+    outgoing_radiance: torch.Tensor | None = None
+
     # Main training loop:
     for step_num in tqdm(range(brdf_args.training_steps)):
         optimizer.zero_grad()
@@ -447,6 +460,18 @@ if __name__ == "__main__":
             tqdm.write(f"========Step {step_num}:========")
             tqdm.write(f"{outgoing_radiance = }")
             tqdm.write(f"{loss = }")
+
+    # Unbound variable check
+    if (
+        Kd is None
+        or Ks is None
+        or spec_c is None
+        or camera_normals_normed is None
+        or outgoing_radiance is None
+    ):
+        raise RuntimeError(
+            "Training produced no model output; increase training_steps."
+        )
 
     print("Final Results:")
     print(f"{golden_shininess - spec_c[0] = }")
