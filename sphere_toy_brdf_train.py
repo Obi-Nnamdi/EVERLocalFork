@@ -396,25 +396,11 @@ if __name__ == "__main__":
     sphere_t_values_graph_save_path = graphs_save_folder / "sphere_t_values.png"
     plt.savefig(sphere_t_values_graph_save_path)
 
-    # Debug rays + sphere
-    # cpu_rays_o, cpu_rays_d = rays_o.cpu(), rays_d.cpu()
-    # plot_rays_and_sphere(sphere_center, sphere_radius, cpu_rays_o, cpu_rays_d)
-    # plt.savefig(graphs_save_folder / "rays_o_d_debug.png")
-
-    # plt.show()
-
     # Convert ray t-values into positions
     # TODO: can do downsampling around here to simulate probe points
     sphere_hit_positions = (
         sphere_t_vals * camera_rays_d + camera_rays_o
     )  # (HW, 3) - note that some values are inf here
-
-    # graphing_sphere_hit_positions = sphere_hit_positions.cpu().T # (3, HW)
-
-    # fig = plt.figure()
-    # ax = fig.add_subplot(projection="3d")
-    # ax.scatter(*graphing_sphere_hit_positions)
-    # plt.title("Sphere Point Scatter Plot")
 
     # Generate our incoming light directions to sample
     incoming_rays_d, _ = generate_spherical_rays(
@@ -483,23 +469,14 @@ if __name__ == "__main__":
         target_output, global_image_height, global_image_width
     )
 
-    # Graph color
-    plt.figure()
-    plt.imshow(
-        convert_pc_tensor_to_matplotlib_image_format(
-            target_output, global_image_height, global_image_width
-        )
-    )
-    plt.title("Target Image for optimziation")
-
-    # Graph normals
-    plt.figure()
-    plt.imshow(
-        convert_pc_tensor_to_matplotlib_image_format(
-            (golden_normals / 2) + 0.5, global_image_height, global_image_width
-        )
-    )
-    plt.title("Sphere Normals (xyz -> rgb)")
+    # # Graph normals
+    # plt.figure()
+    # plt.imshow(
+    #     convert_pc_tensor_to_matplotlib_image_format(
+    #         (golden_normals / 2) + 0.5, global_image_height, global_image_width
+    #     )
+    # )
+    # plt.title("Sphere Normals (xyz -> rgb)")
 
     # TODO: Experiement with light probe, outgoing light matching, SHs, etc.
     # TODO: Add depth and use proper neural network
