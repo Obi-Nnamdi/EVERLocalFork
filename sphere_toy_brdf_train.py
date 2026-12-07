@@ -6,13 +6,13 @@ import math
 import sys
 from argparse import ArgumentParser
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 # Graphing
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from matplotlib.axes import Axes
+from matplotlib.widgets import Slider
 from torch import nn
 from tqdm import tqdm
 
@@ -26,7 +26,6 @@ from gaussian_renderer.ever import camera2rays
 from neural_brdf import (
     Direct_BRDF_Normal_Predictor,
     FullModelOutput,
-    Tiny_BRDF_Normal_Predictor,
     eval_blinn_phong_outgoing_radiance,
 )
 from raytracing import (
@@ -35,7 +34,7 @@ from raytracing import (
 from scene.cameras import MiniCam
 from slangtorch_kernel_compilation import sphere_raytracing_kernels
 from utils.general_utils import safe_state
-from utils.graphics_utils import focal2fov, getProjectionMatrix
+from utils.graphics_utils import getProjectionMatrix
 from utils.tensor_utils import (
     chw_tensor_to_hwc,
     convert_pc_tensor_to_matplotlib_image_format,
@@ -122,6 +121,152 @@ def create_plt_img_comparison_plot(
     plt.title("Golden Image")
     ax.imshow(target_plt_image, **img_plot_kwargs)
 
+    return figure
+
+
+def create_incoming_light_slider_plot(
+    incoming_light: torch.Tensor,
+    incoming_rays_d: torch.Tensor,
+    image_height: int,
+    image_width: int,
+    light_direction: tuple[float, float, float],
+    light_color: tuple[float, float, float],
+):
+    """Create a slider-controlled view of the sampled incoming-light images."""
+    num_directions = incoming_light.shape[1]
+    if num_directions == 0:
+        raise ValueError("At least one incoming-light direction is required.")
+
+    direction_images = [
+        chw_tensor_to_hwc(
+            p_by_c_tensor_to_chw(
+                incoming_light[:, direction_index], image_height, image_width
+            )
+        )
+        .detach()
+        .cpu()
+        .clip(0, 1)
+        for direction_index in range(num_directions)
+    ]
+    visibility_images = [image.mean(dim=-1) != 0 for image in direction_images]
+
+    figure = plt.figure(figsize=(15, 5), constrained_layout=False)
+    figure.subplots_adjust(bottom=0.2)
+    image_axis = figure.add_subplot(1, 3, 1)
+    visibility_axis = figure.add_subplot(1, 3, 2)
+    direction_axis = figure.add_subplot(1, 3, 3, projection="3d")
+
+    image_artist = image_axis.imshow(direction_images[0])
+    visibility_artist = visibility_axis.imshow(visibility_images[0], cmap="gray")
+    image_axis.set_title("Incoming light")
+    visibility_axis.set_title("Visible sphere points")
+
+    sphere_u = np.linspace(0, 2 * np.pi, 40)
+    sphere_v = np.linspace(0, np.pi, 20)
+    sphere_x = np.outer(np.cos(sphere_u), np.sin(sphere_v))
+    sphere_y = np.outer(np.sin(sphere_u), np.sin(sphere_v))
+    sphere_z = np.outer(np.ones_like(sphere_u), np.cos(sphere_v))
+    direction_axis.plot_surface(
+        sphere_x,
+        sphere_y,
+        sphere_z,
+        alpha=0.25,
+        color="gray",
+        linewidth=0,
+    )
+    direction_axis.set_title("Selected light direction")
+    direction_axis.set_xlabel("X")
+    direction_axis.set_ylabel("Y")
+    direction_axis.set_zlabel("Z")
+    direction_axis.set_xlim(-1, 1)
+    direction_axis.set_ylim(-1, 1)
+    direction_axis.set_zlim(-1, 1)
+    direction_axis.set_box_aspect((1, 1, 1))
+
+    # Angles that match the image dimensions pretty closely
+    direction_axis.view_init(elev=90, azim=-135, roll=135)
+    direction_axis.invert_xaxis()
+    direction_axis.invert_zaxis()
+
+    direction_axis.scatter(
+        [0],
+        [0],
+        [1],  # type: ignore[arg-type]
+        color="royalblue",
+        marker="o",
+        s=45,
+        label="+Z (into screen)",
+    )
+    direction_axis.scatter(
+        [0],
+        [0],
+        [-1],  # type: ignore[arg-type]
+        color="darkorange",
+        marker="o",
+        s=45,
+        label="-Z (out of screen)",
+    )
+    direction_axis.legend(loc="upper left", fontsize=7)
+
+    initial_direction = incoming_rays_d[0].detach().cpu().tolist()
+    direction_arrow = direction_axis.quiver(
+        0,
+        0,
+        0,
+        initial_direction[0],
+        initial_direction[1],
+        initial_direction[2],
+        color="royalblue" if initial_direction[2] >= 0 else "darkorange",
+        linewidth=4,
+        arrow_length_ratio=0.25,
+    )
+    direction_arrow_holder = [direction_arrow]
+
+    slider_axis = figure.add_axes((0.15, 0.07, 0.7, 0.04))
+    direction_slider = Slider(
+        slider_axis,
+        "Direction",
+        valmin=0,
+        valmax=num_directions - 1,
+        valinit=0,
+        valstep=1,
+    )
+
+    def update(direction_index: float) -> None:
+        index = int(direction_index)
+        direction = incoming_rays_d[index].detach().cpu().tolist()
+        image_artist.set_data(direction_images[index])
+        visibility_artist.set_data(visibility_images[index])
+        image_axis.set_title(
+            f"Incoming light {index}: "
+            f"({direction[0]:.2f}, {direction[1]:.2f}, {direction[2]:.2f})"
+        )
+        direction_arrow_holder[0].remove()
+        direction_arrow_holder[0] = direction_axis.quiver(
+            0,
+            0,
+            0,
+            direction[0],
+            direction[1],
+            direction[2],
+            color="royalblue" if direction[2] >= 0 else "darkorange",
+            linewidth=4,
+            arrow_length_ratio=0.25,
+        )
+        direction_axis.set_title(
+            f"Light direction {index}: "
+            f"({direction[0]:.2f}, {direction[1]:.2f}, {direction[2]:.2f})"
+        )
+        figure.canvas.draw_idle()
+
+    direction_slider.on_changed(update)
+    figure.suptitle(
+        f"Incoming light, source direction {light_direction}, color {light_color}"
+    )
+    # Keep a strong reference to the widget on the figure. Matplotlib widgets
+    # disconnect their callbacks when garbage-collected, which otherwise makes
+    # the slider appear visually but not respond to mouse input.
+    figure._incoming_light_slider = direction_slider  # pyright: ignore[reportAttributeAccessIssue]
     return figure
 
 
@@ -304,34 +449,13 @@ if __name__ == "__main__":
         ),
     )
 
-    # Graph a subset of incoming light directions
-    # light_dir_indices = [0, 14, 25, 30, 50, 99]
-    light_dir_indices = [0, 1, 2, 3, 4]
-    fig = plt.figure(
-        figsize=(len(light_dir_indices) * 5, 5),
-        constrained_layout=True,
-    )
-    axs: list[tuple[Axes]] = fig.subplots(
-        2, len(light_dir_indices)
-    )  # type annotation is a simplication
-    for i, light_dir_idx in enumerate(light_dir_indices):
-        light_direction_vec = incoming_rays_d[light_dir_idx]
-        incoming_light_slice = incoming_light[:, light_dir_idx]  # (P, 3)
-        incoming_light_slice_pic = chw_tensor_to_hwc(
-            p_by_c_tensor_to_chw(
-                incoming_light_slice, global_image_height, global_image_width
-            )
-        )  # (H, W, 3)
-        axs[0][i].imshow(incoming_light_slice_pic.clip(0, 1).cpu())
-        axs[0][i].set_title(
-            f"Dir {light_dir_idx}: {', '.join(f'{num:.2f}' for num in light_direction_vec.tolist())}"
-        )
-
-        non_zero_mask = incoming_light_slice_pic.mean(dim=-1) != 0  # avg val
-        axs[1][i].imshow(non_zero_mask.cpu())
-
-    fig.suptitle(
-        f"Plots of Incoming light for light direction {light_direction}, light color {light_color}"
+    incoming_light_slider_figure = create_incoming_light_slider_plot(
+        incoming_light,
+        incoming_rays_d,
+        global_image_height,
+        global_image_width,
+        light_direction,
+        light_color,
     )
 
     # Basic setup right now - constant Kd with no specular
