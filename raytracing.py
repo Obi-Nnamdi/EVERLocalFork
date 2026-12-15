@@ -345,6 +345,23 @@ def generate_evenly_spaced_sphere_points(
 
     return sphere_points, sphere_coordinates
 
+def convert_xyz_to_spherical_coordinates(xyz: torch.Tensor) -> torch.Tensor:
+    """
+    Convert an (N, 3) array of xyz points to an (N, 2) array of spherical coordianates of format (theta, phi),
+    where theta goes from 0 -> pi, and phi goes from 0 -> 2pi.
+
+    Parameters:
+        xyz: (N, 3), assumed to be centered around 0 (sphere local space)
+    """
+    normalized_coords = torch.nn.functional.normalize(xyz, dim=-1)
+    x, y, z = normalized_coords.T  # each (N,) with radius of 1
+
+    theta = torch.acos(z)  # 0 -> pi
+    phi = torch.atan2(y, x)  # -pi -> pi
+    phi = torch.where(phi < 0, phi + 2 * torch.pi, phi)  # 0 -> 2pi
+
+    spherical_coords = torch.vstack((theta, phi)).T
+    return spherical_coords
 
 def save_rgb_image(
     image: torch.Tensor, img_path: Path, resized_dims: Optional[tuple[int, int]] = None

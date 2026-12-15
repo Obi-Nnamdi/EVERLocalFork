@@ -12,8 +12,11 @@ from typing import cast
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from matplotlib.axes import Axes
 from matplotlib.widgets import Slider
+from PIL import Image
 from torch import nn
+from torchvision.transforms.v2.functional import pil_to_tensor
 from tqdm import tqdm
 
 from arguments import (
@@ -28,9 +31,7 @@ from neural_brdf import (
     FullModelOutput,
     eval_blinn_phong_outgoing_radiance,
 )
-from raytracing import (
-    generate_spherical_rays,
-)
+from raytracing import convert_xyz_to_spherical_coordinates, generate_spherical_rays
 from scene.cameras import MiniCam
 from slangtorch_kernel_compilation import sphere_raytracing_kernels
 from utils.general_utils import safe_state
@@ -444,14 +445,106 @@ if __name__ == "__main__":
         light_color,
     )
 
+    # Convert hit positions to spherical coordinates for texturing
+
+    # Local ortation matrix (x -> z, y -> y, z -> -x)
+    sphere_local_space_rot_matrix = torch.tensor(
+        [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], dtype=torch.float, device="cuda:0"
+    )
+
+    # Texture rotated 90 degrees from where it should be
+    # sphere_local_space_rot_matrix = torch.tensor(
+    #     [[1, 0, 0], [0, 0, 1], [0, 1, 0]], dtype=torch.float, device="cuda:0"
+    # )
+
+    # Put sphere xyzs in local space by translation, then rotation
+    sphere_local_space_xyz = sphere_hit_positions - sphere_center  # (HW, 3)
+    sphere_local_space_xyz = (
+        sphere_local_space_rot_matrix @ sphere_local_space_xyz.T
+    )  # (3 x 3) x (3 x HW) -> (3 x HW)
+    sphere_local_space_xyz = sphere_local_space_xyz.T  # (HW x 3)
+    sphere_hit_coordinates = convert_xyz_to_spherical_coordinates(
+        sphere_local_space_xyz
+    )  # (HW, 2)
+
+    # Debug plot
+    coord_img = p_by_c_tensor_to_chw(
+        sphere_hit_coordinates, global_image_height, global_image_width
+    ).cpu()
+    fig = plt.figure(figsize=(6, 3))
+
+    axs: list[Axes] = fig.subplots(1, 2)
+    axs[0].imshow(coord_img[0], cmap="gray", vmax=torch.pi)
+    axs[0].set_title("Thetas (0 -> pi)")
+
+    axs[1].imshow(coord_img[1], cmap="gray", vmax=2 * torch.pi)
+    axs[1].set_title("Phis (0 -> 2pi)")
+    plt.suptitle("Debug Plot for Thetas and Phis")
+
     # Basic setup right now - constant Kd with no specular
+
     golden_normals = torch.nn.functional.normalize(
         (sphere_hit_positions - sphere_center).nan_to_num(
             nan=None, posinf=-1, neginf=-1
         ),
         dim=-1,
     )  # (HW, 3), give inf hits dummy normals
-    golden_Kd = torch.full_like(golden_normals, 0.0)  # (HW, 3)
+
+    # Load our texture
+    # TODO: Use custom paths
+    texture_folder_root = Path("./debug_sphere_textures/Bricks092_1K-JPG")
+    # AmbientCG texture conventions
+    file_extension = (
+        "." + texture_folder_root.name.split("-")[-1].lower()
+    )  # file extension split by "-"
+    diffuse_texture_name = texture_folder_root.name + "_Color" + file_extension
+    diffuse_texture_img = Image.open(
+        texture_folder_root / diffuse_texture_name
+    ).convert("RGB")
+
+    diffuse_texture_tensor = (
+        pil_to_tensor(diffuse_texture_img).float() / torch.iinfo(torch.uint8).max
+    ).cuda()  # (3, H_tex, W_tex)
+
+    _, tex_height, tex_width = diffuse_texture_tensor.shape
+
+    plt.figure()
+    plt.imshow(chw_tensor_to_hwc(diffuse_texture_tensor).cpu())
+    plt.title("Diffuse (color) texture")
+
+    # Solve for texture positions to get on an image
+    theta_scale_factor = 1
+    phi_scale_factor = 2
+    theta_coords = (
+        sphere_hit_coordinates[:, 0] * theta_scale_factor
+    ) % torch.pi  # [0, pi]
+    phi_coords = (sphere_hit_coordinates[:, 1] * phi_scale_factor) % (
+        torch.pi * 2
+    )  # [0, 2pi]
+
+    x_tex_coords = ((theta_coords / torch.pi) - 0.5) * 2  # [-1, 1], size: HW
+    y_tex_coords = ((phi_coords / (2 * torch.pi)) - 0.5) * 2  # [-1, 1]
+
+    tex_coords = torch.vstack((x_tex_coords, y_tex_coords)).T  # (HW, 2)
+    tex_coord_grid = tex_coords.reshape(
+        global_image_height, global_image_width, 2
+    )  # (H, W, 2) - format for grid_sample grid.
+
+    output_sphere_diffuse = nn.functional.grid_sample(
+        diffuse_texture_tensor[None],
+        tex_coord_grid[None],
+        "bilinear",
+        padding_mode="zeros",
+        align_corners=False,
+    )  # (1, 3, H, W)
+
+    plt.figure()
+    plt.imshow(chw_tensor_to_hwc(output_sphere_diffuse[0].cpu()))
+    plt.title("Spherical Sampled Texture")
+    # plt.show()
+
+    # TODO: Should handle gamma and stuff differently for normal images
+    golden_Kd = nchw_tensor_to_npc(output_sphere_diffuse)[0]  # (HW, 3)
     golden_Ks = torch.full_like(golden_normals, 1.0)  # (HW, 3)
     golden_shininess = torch.full_like(golden_normals, 1.0)[:, 0]  # (HW, 1)
 
